@@ -533,77 +533,245 @@ __attribute_data__ u32 current_gameselect_state = SUBMENU_GAMESELECT_LOADER;
 __attribute_data__ u32 gameselect_view_flow = 1; // 1 = cover flow, 0 = original grid
 
 // --- game box (stage 2 test): a flat textured rectangle shaped like a GameCube case ---
-#define BOX_ASPECT 1.40f           // case height / width
-#define BOX_DEPTH 0.28f            // case thickness relative to its width
-#define FACE_FILL 1.30f            // face part is ~0.77 of the cube width; this fills the front
+// ===============================================================================
+// Game cases: a drawn GameCube-style case (frame, top strip, gloss) with the banner
+// or icon in the window. Each case is drawn as vertical strips so the side cases can
+// get a real perspective (near edge taller than the far edge), plus a baked, faded
+// reflection underneath.
 
-// scale the x / y / z axes of a model matrix (keeps rotation and position)
-static void mtx_scale_axes(Mtx m, f32 sx, f32 sy, f32 sz) {
-    for (int r = 0; r < 3; r++) {
-        m[r][0] *= sx;
-        m[r][1] *= sy;
-        m[r][2] *= sz;
+#define CASE_W 128
+#define CASE_H 176
+#define CASE_STRIPS 8
+#define STRIP_W (CASE_W / CASE_STRIPS)  // 16, tile aligned
+#define REFL_H 48                       // reflection texture height (rows)
+#define CASE_POOL 12
+
+#define BODY_UNIT 34.0f    // screen units of the icon cube width per scale unit (measured)
+#define FACE_UNIT 24.0f    // screen units of the icon face width per scale unit (measured)
+#define CASE_SCREEN_W 1.0f // case width relative to the old cube width
+#define PERSP_SHRINK 0.28f // far edge height loss at full tilt
+#define TILT_SQUEEZE 0.48f // width loss at full tilt
+#define REFL_GAP 3.0f
+
+typedef struct {
+    u16 strip[CASE_STRIPS][STRIP_W * CASE_H];
+    u16 refl[CASE_STRIPS][STRIP_W * REFL_H];
+    int slot;
+    int kind;     // what was composed: 0 nothing yet, 1 banner, 2 icon, 3 empty case
+    u32 last_used;
+} case_tex_t;
+
+__attribute_aligned_data_lowmem__ static case_tex_t case_pool[CASE_POOL];
+__attribute_data__ static bool case_pool_ready = false;
+__attribute_data__ static u32 case_frame = 0;
+
+typedef struct { u8 r, g, b, a; } rgba_t;
+
+// RGB5A3 texel -> rgba
+static inline rgba_t rgb5a3_decode(u16 v) {
+    rgba_t c;
+    if (v & 0x8000) {
+        c.r = ((v >> 10) & 0x1f) << 3; c.g = ((v >> 5) & 0x1f) << 3; c.b = (v & 0x1f) << 3; c.a = 255;
+    } else {
+        c.a = ((v >> 12) & 0x7) << 5; c.r = ((v >> 8) & 0xf) << 4; c.g = ((v >> 4) & 0xf) << 4; c.b = (v & 0xf) << 4;
+    }
+    return c;
+}
+
+static inline u16 rgb5a3_encode(rgba_t c) {
+    if (c.a >= 224) return 0x8000 | ((c.r >> 3) << 10) | ((c.g >> 3) << 5) | (c.b >> 3);
+    return ((c.a >> 5) << 12) | ((c.r >> 4) << 8) | ((c.g >> 4) << 4) | (c.b >> 4);
+}
+
+// texel index in a 4x4 tiled 16-bit texture of the given width
+static inline int tiled_index(int x, int y, int w) {
+    return ((y >> 2) * (w >> 2) + (x >> 2)) * 16 + (y & 3) * 4 + (x & 3);
+}
+
+static inline rgba_t blend(rgba_t dst, rgba_t src) {
+    if (src.a == 255) return src;
+    if (src.a == 0) return dst;
+    rgba_t o;
+    o.r = (src.r * src.a + dst.r * (255 - src.a)) / 255;
+    o.g = (src.g * src.a + dst.g * (255 - src.a)) / 255;
+    o.b = (src.b * src.a + dst.b * (255 - src.a)) / 255;
+    o.a = dst.a > src.a ? dst.a : src.a;
+    return o;
+}
+
+#define WIN_X0 5
+#define WIN_X1 122
+#define WIN_Y0 18
+#define WIN_Y1 170
+
+// the empty case: clear plastic frame, black top strip, coloured window, gloss
+static rgba_t case_template(int x, int y) {
+    rgba_t c = {0, 0, 0, 0};
+    // rounded corners
+    const int r = 4;
+    int cx = x < r ? r - x : (x > CASE_W - 1 - r ? x - (CASE_W - 1 - r) : 0);
+    int cy = y < r ? r - y : (y > CASE_H - 1 - r ? y - (CASE_H - 1 - r) : 0);
+    if (cx * cx + cy * cy > r * r) return c;
+
+    if (x == 0 || y == 0 || x == CASE_W - 1 || y == CASE_H - 1 || cx * cx + cy * cy > (r - 1) * (r - 1)) {
+        c = (rgba_t){150, 150, 172, 255};                          // plastic edge
+    } else if (y >= 2 && y <= 15) {
+        c = (rgba_t){12, 12, 18, 255};                             // top strip
+        if (y >= 6 && y <= 10 && x >= 7 && x <= 50) c = (rgba_t){205, 205, 215, 255};
+        if ((y == 5 || y == 12) && x >= 104 && x <= 119) c = (rgba_t){205, 205, 215, 255};
+        if ((x == 104 || x == 119) && y >= 5 && y <= 12) c = (rgba_t){205, 205, 215, 255};
+    } else if (x >= WIN_X0 && x <= WIN_X1 && y >= WIN_Y0 && y <= WIN_Y1) {
+        int t = ((y - WIN_Y0) * 255) / (WIN_Y1 - WIN_Y0);            // window gradient
+        c = (rgba_t){(u8)(74 - (34 * t) / 255), (u8)(62 - (30 * t) / 255), (u8)(176 - (72 * t) / 255), 255};
+    } else {
+        c = (rgba_t){30, 28, 44, 255};                             // dark plastic frame
+    }
+
+    // diagonal gloss over the upper-left part
+    if (x * CASE_H + y * CASE_W * 2 < CASE_W * CASE_H) {
+        c = blend(c, (rgba_t){255, 255, 255, 30});
+    }
+    return c;
+}
+
+// copy a tiled RGB5A3 picture into the case, centred in the window, at an integer scale
+static void case_put_picture(rgba_t *pix, const u16 *src, int sw, int sh, int scale) {
+    int dw = sw * scale, dh = sh * scale;
+    int x0 = (CASE_W - dw) / 2;
+    int y0 = WIN_Y0 + ((WIN_Y1 - WIN_Y0 + 1) - dh) / 2;
+    for (int y = 0; y < dh; y++) {
+        for (int x = 0; x < dw; x++) {
+            rgba_t t = rgb5a3_decode(src[tiled_index(x / scale, y / scale, sw)]);
+            int i = (y0 + y) * CASE_W + (x0 + x);
+            pix[i] = blend(pix[i], t);
+        }
     }
 }
 
-// a game case: the save-icon cube stretched into a thin, tall box, with the game's
-// picture on the front. Cover art goes edge to edge; without it the banner (or the
-// DOL/DIR icon) sits in the middle of the case.
-static void draw_game_box(position_t *pos, gm_file_entry_t *entry, u8 alpha, bool selected) {
+__attribute_aligned_data_lowmem__ static rgba_t case_scratch[CASE_W * CASE_H];
+
+static void case_compose(case_tex_t *ct, gm_file_entry_t *entry, int kind) {
+    rgba_t *pix = case_scratch;
+    for (int y = 0; y < CASE_H; y++)
+        for (int x = 0; x < CASE_W; x++)
+            pix[y * CASE_W + x] = case_template(x, y);
+
+    if (kind == 1) {
+        case_put_picture(pix, (const u16 *)entry->asset.banner.buf->data, 96, 32, 1);
+    } else if (kind == 2) {
+        const u16 *icon;
+        if (entry->asset.icon.state == GM_LOAD_STATE_LOADED) icon = (const u16 *)entry->asset.icon.buf->data;
+        else icon = (const u16 *)(entry->type == GM_FILE_TYPE_DIRECTORY ? &dir_tex_bin[0] : &dol_tex_bin[0]);
+        case_put_picture(pix, icon, 32, 32, 2);
+    }
+
+    // split into strips
+    for (int y = 0; y < CASE_H; y++) {
+        for (int x = 0; x < CASE_W; x++) {
+            ct->strip[x / STRIP_W][tiled_index(x % STRIP_W, y, STRIP_W)] = rgb5a3_encode(pix[y * CASE_W + x]);
+        }
+    }
+
+    // reflection: bottom of the case, mirrored and fading out
+    for (int ry = 0; ry < REFL_H; ry++) {
+        int sy = CASE_H - 1 - ry;
+        int fade = 90 - (90 * ry) / REFL_H; // alpha 90 -> 0
+        for (int x = 0; x < CASE_W; x++) {
+            rgba_t c = pix[sy * CASE_W + x];
+            c.a = (u8)((c.a * fade) / 255);
+            ct->refl[x / STRIP_W][tiled_index(x % STRIP_W, ry, STRIP_W)] = rgb5a3_encode(c);
+        }
+    }
+
+    DCFlushRange(ct, sizeof(case_tex_t));
+    ct->kind = kind;
+}
+
+static int case_kind_for(gm_file_entry_t *entry) {
+    if (entry == NULL) return 3;
+    if (entry->type == GM_FILE_TYPE_PROGRAM || entry->type == GM_FILE_TYPE_DIRECTORY) {
+        if (entry->asset.icon.state == GM_LOAD_STATE_LOADED || entry->asset.icon.state == GM_LOAD_STATE_NONE) return 2;
+        return 3;
+    }
+    if (entry->asset.icon.state == GM_LOAD_STATE_LOADED && !entry->asset.use_banner) return 2;
+    if (entry->asset.banner.state == GM_LOAD_STATE_LOADED) return 1;
+    return 3;
+}
+
+static case_tex_t *case_get(int slot) {
+    if (!case_pool_ready) {
+        for (int i = 0; i < CASE_POOL; i++) { case_pool[i].slot = -1; case_pool[i].kind = 0; case_pool[i].last_used = 0; }
+        case_pool_ready = true;
+    }
+    gm_file_entry_t *entry = gm_get_game_entry(slot);
+    int kind = case_kind_for(entry);
+
+    case_tex_t *found = NULL, *oldest = &case_pool[0];
+    for (int i = 0; i < CASE_POOL; i++) {
+        if (case_pool[i].slot == slot) { found = &case_pool[i]; break; }
+        if (case_pool[i].last_used < oldest->last_used) oldest = &case_pool[i];
+    }
+    if (found == NULL) {
+        found = oldest;
+        found->slot = slot;
+        found->kind = 0;
+    }
+    // compose when new, or when the picture finished loading (a better kind arrived)
+    if (found->kind == 0 || (found->kind == 3 && kind != 3)) case_compose(found, entry, kind);
+    found->last_used = case_frame;
+    return found;
+}
+
+// one textured rectangle using the save-icon face, positioned in screen units
+static void draw_face_quad(u16 *tex, int tw, int th, f32 cx, f32 cy, f32 z, f32 w, f32 h, u8 alpha, bool selected) {
     model *m = textured_icon;
     if (selected) set_textured_icon_selected();
     else set_textured_icon_unselected();
 
-    f32 sc = pos->scale;
-    guVector scale = {sc, sc, sc};
-    u8 a = (u8)((f32)alpha * pos->opacity);
+    Mtx mt;
+    C_MTXIdentity(mt);
+    mt[0][0] = w / FACE_UNIT;
+    mt[1][1] = h / FACE_UNIT;
+    mt[0][3] = cx;
+    mt[1][3] = cy;
+    mt[2][3] = z;
 
-    // body
-    Mtx body;
-    C_MTXCopy(pos->m, body);
-    mtx_scale_axes(body, 1.0f, BOX_ASPECT, BOX_DEPTH);
-    set_obj_pos(m, body, scale);
+    guVector one = {1.0f, 1.0f, 1.0f};
+    set_obj_pos(m, mt, one);
     set_obj_cam(m, get_camera_mtx());
     change_model(m);
-    m->alpha = a;
-    draw_partial(m, &m->data->parts[2]);
-    draw_partial(m, &m->data->parts[10]);
+    m->alpha = alpha;
 
-    if (entry == NULL) return;
-
-    // front picture
     tex_data *face = &m->data->tex->dat[1];
-    f32 fx = 1.0f, fy = 1.0f;
-    if (entry->type == GM_FILE_TYPE_PROGRAM || entry->type == GM_FILE_TYPE_DIRECTORY || entry->asset.icon.state != GM_LOAD_STATE_NONE) {
-        u32 data;
-        if (entry->asset.icon.state == GM_LOAD_STATE_LOADED) data = (u32)entry->asset.icon.buf->data;
-        else if (entry->asset.icon.state == GM_LOAD_STATE_NONE) data = (u32)(entry->type == GM_FILE_TYPE_DIRECTORY ? &dir_tex_bin[0] : &dol_tex_bin[0]);
-        else return; // still loading
-        face->offset = (s32)(data - (u32)face);
-        face->format = GX_TF_RGB5A3;
-        face->width = 32;
-        face->height = 32;
-    } else if (entry->asset.banner.state == GM_LOAD_STATE_LOADED) {
-        face->offset = (s32)((u32)entry->asset.banner.buf->data - (u32)face);
-        face->format = GX_TF_RGB5A3;
-        face->width = 96;
-        face->height = 32;
-        fx = FACE_FILL * 0.92f;        // banner nearly as wide as the case
-        fy = fx / 3.0f;                // 96x32 keeps its shape
-    } else {
-        return; // nothing loaded yet
-    }
-
-    Mtx front;
-    C_MTXCopy(pos->m, front);
-    mtx_scale_axes(front, fx, fy, BOX_DEPTH);
-    set_obj_pos(m, front, scale);
-    set_obj_cam(m, get_camera_mtx());
-    change_model(m);
-    m->alpha = a;
+    face->offset = (s32)((u32)tex - (u32)face);
+    face->format = GX_TF_RGB5A3;
+    face->width = tw;
+    face->height = th;
     draw_partial(m, &m->data->parts[6]);
 }
-__attribute_data__ f32 flow_scroll = 0.0f;       // animated position that follows selected_slot
+
+// draw a case centred at (cx, cy); tilt -1..1 turns it away (negative = left side)
+static void draw_case(case_tex_t *ct, f32 cx, f32 cy, f32 z, f32 scale, f32 tilt, u8 alpha, bool selected) {
+    f32 at = tilt < 0 ? -tilt : tilt;
+    f32 width = BODY_UNIT * CASE_SCREEN_W * scale * (1.0f - TILT_SQUEEZE * at);
+    f32 height = BODY_UNIT * CASE_SCREEN_W * scale * ((f32)CASE_H / (f32)CASE_W);
+    f32 sw = width / CASE_STRIPS;
+    f32 x0 = cx - width / 2.0f;
+
+    for (int i = 0; i < CASE_STRIPS; i++) {
+        f32 u = ((f32)i + 0.5f) / CASE_STRIPS;
+        // the edge nearer the centre of the screen stays tall, the far edge shrinks
+        f32 farness = tilt > 0 ? u : (tilt < 0 ? 1.0f - u : 0.0f);
+        f32 f = 1.0f - PERSP_SHRINK * at * farness;
+        f32 sx = x0 + sw * ((f32)i + 0.5f);
+        f32 h = height * f;
+
+        draw_face_quad(ct->strip[i], STRIP_W, CASE_H, sx, cy, z, sw * 1.03f, h, alpha, selected);
+
+        f32 rh = h * ((f32)REFL_H / (f32)CASE_H);
+        draw_face_quad(ct->refl[i], STRIP_W, REFL_H, sx, cy - h / 2.0f - REFL_GAP - rh / 2.0f, z, sw * 1.03f, rh, alpha, false);
+    }
+}
 
 static void draw_flow_item(int slot, f32 d, u8 alpha) {
     f32 a = d < 0 ? -d : d;
@@ -611,28 +779,21 @@ static void draw_flow_item(int slot, f32 d, u8 alpha) {
     f32 near = a < 1.0f ? a : 1.0f;        // 0 at center, 1 from the first side item on
     f32 far = a > 1.0f ? a - 1.0f : 0.0f;  // how far beyond the first side item
 
-    position_t pos;
-    C_MTXIdentity(pos.m);
-
     bool selected = (slot == selected_slot) && a < 0.5f;
-    if (selected) {
-        apply_save_rot(selected_icon_mod.rot_diff_x, selected_icon_mod.rot_diff_y, selected_icon_mod.rot_diff_z, pos.m);
-    } else {
-        apply_save_rot(0, (s32)(-side * near * FLOW_TILT), 0, pos.m);
-    }
+    f32 scale = 3.6f - near * 0.9f - far * 0.1f;
+    f32 opacity = 1.0f - far * 0.18f;
+    if (opacity < 0.0f) opacity = 0.0f;
 
-    pos.scale = 3.6f - near * 0.9f - far * 0.1f;
-    pos.opacity = 1.0f - far * 0.18f;
-    if (pos.opacity < 0.0f) pos.opacity = 0.0f;
+    f32 cx = side * (near * FLOW_GAP_FIRST + far * FLOW_GAP_NEXT);
+    f32 cy = FLOW_CENTER_Y - (selected ? selected_icon_mod.move_diff_z * 0.5f : 0.0f);
+    f32 z = selected ? 2.0f : 1.0f;
 
-    pos.m[0][3] = side * (near * FLOW_GAP_FIRST + far * FLOW_GAP_NEXT) + (selected ? selected_icon_mod.move_diff_y : 0.0f);
-    pos.m[1][3] = FLOW_CENTER_Y - (selected ? selected_icon_mod.move_diff_z : 0.0f);
-    pos.m[2][3] = selected ? 2.0f : 1.0f;
-
-    draw_game_box(&pos, gm_get_game_entry(slot), alpha, selected);
+    case_tex_t *ct = case_get(slot);
+    draw_case(ct, cx, cy, z, scale, side * near, (u8)((f32)alpha * opacity), selected);
 }
 
 static void draw_cover_flow(u8 alpha) {
+    case_frame++;
     // ease the row toward the selection
     flow_scroll += ((f32)selected_slot - flow_scroll) * 0.25f;
     if ((flow_scroll - (f32)selected_slot) < 0.01f && ((f32)selected_slot - flow_scroll) < 0.01f) flow_scroll = (f32)selected_slot;
