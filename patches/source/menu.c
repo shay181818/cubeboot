@@ -700,24 +700,42 @@ static void case_compose(case_tex_t *ct, gm_file_entry_t *entry, int kind) {
         case_pic_setup(&pic, icon, 32, 32, 2);
     }
 
+    // Built one tile row (4 lines) at a time with interrupts off, and each piece is
+    // written back to memory right away: background loading code that invalidates the
+    // data cache can then never discard half-written picture data.
+
     // case, split into strips
-    for (int y = 0; y < CASE_H; y++) {
-        for (int x = 0; x < CASE_W; x++) {
-            rgba_t c = case_texel(&pic, x, y);
-            if (c.a < 128) c = (rgba_t){10, 10, 24, 255}; // corners: background tone
-            ct->strip[x / STRIP_W][tiled_index(x % STRIP_W, y, STRIP_W)] = (u16)(((c.r >> 3) << 11) | ((c.g >> 2) << 5) | (c.b >> 3));
+    for (int ty = 0; ty < CASE_H; ty += 4) {
+        u32 level = OSDisableInterrupts();
+        for (int y = ty; y < ty + 4; y++) {
+            for (int x = 0; x < CASE_W; x++) {
+                rgba_t c = case_texel(&pic, x, y);
+                if (c.a < 128) c = (rgba_t){10, 10, 24, 255}; // corners: background tone
+                ct->strip[x / STRIP_W][tiled_index(x % STRIP_W, y, STRIP_W)] = (u16)(((c.r >> 3) << 11) | ((c.g >> 2) << 5) | (c.b >> 3));
+            }
         }
+        for (int st = 0; st < CASE_STRIPS; st++) {
+            DCFlushRange(&ct->strip[st][(ty / 4) * (STRIP_W / 4) * 16], (STRIP_W / 4) * 16 * 2);
+        }
+        OSRestoreInterrupts(level);
     }
 
     // reflection: bottom of the case, mirrored and fading out
-    for (int ry = 0; ry < REFL_H; ry++) {
-        int sy = CASE_H - 1 - ry;
-        int fade = 90 - (90 * ry) / REFL_H; // alpha 90 -> 0
-        for (int x = 0; x < CASE_W; x++) {
-            rgba_t c = case_texel(&pic, x, sy);
-            c.a = (u8)((c.a * fade) / 255);
-            ct->refl[x / STRIP_W][tiled_index(x % STRIP_W, ry, STRIP_W)] = rgb5a3_encode(c);
+    for (int ty = 0; ty < REFL_H; ty += 4) {
+        u32 level = OSDisableInterrupts();
+        for (int ry = ty; ry < ty + 4; ry++) {
+            int sy = CASE_H - 1 - ry;
+            int fade = 90 - (90 * ry) / REFL_H; // alpha 90 -> 0
+            for (int x = 0; x < CASE_W; x++) {
+                rgba_t c = case_texel(&pic, x, sy);
+                c.a = (u8)((c.a * fade) / 255);
+                ct->refl[x / STRIP_W][tiled_index(x % STRIP_W, ry, STRIP_W)] = rgb5a3_encode(c);
+            }
         }
+        for (int st = 0; st < CASE_STRIPS; st++) {
+            DCFlushRange(&ct->refl[st][(ty / 4) * (STRIP_W / 4) * 16], (STRIP_W / 4) * 16 * 2);
+        }
+        OSRestoreInterrupts(level);
     }
 
     DCFlushRange(ct, sizeof(case_tex_t));
