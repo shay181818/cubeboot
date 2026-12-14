@@ -520,6 +520,81 @@ void fix_gameselect_view() {
 }
 
 __attribute_data__ u32 current_gameselect_state = SUBMENU_GAMESELECT_LOADER;
+
+// ===============================================================================
+// Cover Flow view (stage 1: uses the existing icons/banners, no cover art yet)
+
+#define FLOW_SIDE_COUNT 4          // items drawn on each side of the selection
+#define FLOW_CENTER_Y 56.0f        // vertical position of the row
+#define FLOW_GAP_FIRST 92.0f       // distance from center to the first side item
+#define FLOW_GAP_NEXT 44.0f        // distance between the following side items
+#define FLOW_TILT 0x2400           // side tilt (s16 angle units, 0x4000 = 90 deg)
+
+__attribute_data__ u32 gameselect_view_flow = 1; // 1 = cover flow, 0 = original grid
+__attribute_data__ f32 flow_scroll = 0.0f;       // animated position that follows selected_slot
+
+static void draw_flow_item(int slot, f32 d, u8 alpha) {
+    f32 a = d < 0 ? -d : d;
+    f32 side = d < 0 ? -1.0f : 1.0f;
+    f32 near = a < 1.0f ? a : 1.0f;        // 0 at center, 1 from the first side item on
+    f32 far = a > 1.0f ? a - 1.0f : 0.0f;  // how far beyond the first side item
+
+    position_t pos;
+    C_MTXIdentity(pos.m);
+
+    bool selected = (slot == selected_slot) && a < 0.5f;
+    if (selected) {
+        apply_save_rot(selected_icon_mod.rot_diff_x, selected_icon_mod.rot_diff_y, selected_icon_mod.rot_diff_z, pos.m);
+    } else {
+        apply_save_rot(0, (s32)(-side * near * FLOW_TILT), 0, pos.m);
+    }
+
+    pos.scale = 3.0f - near * 1.0f - far * 0.08f;
+    pos.opacity = 1.0f - far * 0.18f;
+    if (pos.opacity < 0.0f) pos.opacity = 0.0f;
+
+    pos.m[0][3] = side * (near * FLOW_GAP_FIRST + far * FLOW_GAP_NEXT) + (selected ? selected_icon_mod.move_diff_y : 0.0f);
+    pos.m[1][3] = FLOW_CENTER_Y - (selected ? selected_icon_mod.move_diff_z : 0.0f);
+    pos.m[2][3] = selected ? 2.0f : 1.0f;
+
+    draw_save_icon(&pos, slot, alpha, selected);
+}
+
+static void draw_cover_flow(u8 alpha) {
+    // ease the row toward the selection
+    flow_scroll += ((f32)selected_slot - flow_scroll) * 0.25f;
+    if ((flow_scroll - (f32)selected_slot) < 0.01f && ((f32)selected_slot - flow_scroll) < 0.01f) flow_scroll = (f32)selected_slot;
+
+    int center = (int)(flow_scroll + 0.5f);
+    // far items first, the selected item last so it sits on top
+    for (int k = FLOW_SIDE_COUNT; k >= 0; k--) {
+        for (int sgn = -1; sgn <= 1; sgn += 2) {
+            if (k == 0 && sgn == 1) continue;
+            int slot = center + k * sgn;
+            if (slot < 0 || slot >= game_backing_count) continue;
+            if (slot / 8 < top_line_num - 2 || slot / 8 >= top_line_num + DRAW_TOTAL_ROWS + 2) continue; // only lines with loaded images
+            draw_flow_item(slot, (f32)slot - flow_scroll, alpha);
+        }
+    }
+}
+
+// keep the loaded window of lines around the selection while moving sideways
+static void flow_follow_selection() {
+    int line = selected_slot / 8;
+    if (line > top_line_num + 1 && top_line_num + DRAW_TOTAL_ROWS < number_of_lines) {
+        if (gm_can_move() && grid_dispatch_navigate_down() == GRID_MOVE_SUCCESS) {
+            gm_line_changed(1);
+            top_line_num++;
+        }
+    } else if (line < top_line_num + 1 && top_line_num > 0) {
+        if (gm_can_move() && grid_dispatch_navigate_up() == GRID_MOVE_SUCCESS) {
+            gm_line_changed(-1);
+            top_line_num--;
+        }
+    }
+}
+// ===============================================================================
+
 __attribute_used__ void custom_gameselect_menu(u8 broken_alpha_0, u8 alpha_1, u8 broken_alpha_2) {
     // color
     u8 ui_alpha = alpha_1;
@@ -531,7 +606,10 @@ __attribute_used__ void custom_gameselect_menu(u8 broken_alpha_0, u8 alpha_1, u8
     draw_text("Load Disc (Z)", 20, 320, 4, &white);
 
     // icons
-    for (int pass = 0; pass < 2; pass++) {
+    if (gameselect_view_flow) {
+        draw_cover_flow(alpha_1);
+    }
+    for (int pass = 0; pass < 2 && !gameselect_view_flow; pass++) {
         for (int line_num = 0; line_num < number_of_lines; line_num++) {
             line_backing_t *line_backing = &browser_lines[line_num];
 
@@ -578,10 +656,12 @@ __attribute_used__ void custom_gameselect_menu(u8 broken_alpha_0, u8 alpha_1, u8
     // arrows
     fix_gameselect_view();
     setup_tex_draw(1, 0, 0);
-    if (top_line_num > 0) {
+    if (gameselect_view_flow) {
+        // no grid arrows in cover flow
+    } else if (top_line_num > 0) {
         draw_named_tex(make_type('a','r','a','u'), menu_blob, &white, 0x800 - 80, 0); // TODO: y pos anim
     }
-    if (number_of_lines > DRAW_TOTAL_ROWS && top_line_num < (number_of_lines - DRAW_TOTAL_ROWS)) {
+    if (!gameselect_view_flow && number_of_lines > DRAW_TOTAL_ROWS && top_line_num < (number_of_lines - DRAW_TOTAL_ROWS)) {
         draw_named_tex(make_type('a','r','a','d'), menu_blob, &white, 0x800 - 80, 0); // TODO: y pos anim
     }
 
@@ -844,7 +924,34 @@ __attribute_used__ s32 handle_gameselect_inputs() {
         *bs2start_ready = 1;
     }
 
-    if (current_gameselect_state == SUBMENU_GAMESELECT_LOADER) {
+    if (current_gameselect_state == SUBMENU_GAMESELECT_LOADER && !in_submenu_transition && (pad_status->buttons_down & PAD_BUTTON_X)) {
+        gameselect_view_flow = !gameselect_view_flow;
+        flow_scroll = (f32)selected_slot;
+        Jac_PlaySe(SOUND_SUBMENU_ENTER);
+    }
+
+    if (current_gameselect_state == SUBMENU_GAMESELECT_LOADER && gameselect_view_flow) {
+        int step = 0;
+        if (pad_status->analog_down & ANALOG_RIGHT) step = 1;
+        if (pad_status->analog_down & ANALOG_LEFT) step = -1;
+        if (pad_status->buttons_down & PAD_TRIGGER_R) step = 8;
+        if (pad_status->buttons_down & PAD_TRIGGER_L) step = -8;
+
+        if (step != 0) {
+            int target = selected_slot + step;
+            if (target >= game_backing_count) target = game_backing_count - 1;
+            if (target < 0) target = 0;
+            if (target == selected_slot) {
+                Jac_PlaySe(SOUND_CARD_ERROR);
+            } else {
+                Jac_PlaySe(SOUND_CARD_MOVE);
+                selected_slot = target;
+            }
+        }
+        flow_follow_selection();
+    }
+
+    if (current_gameselect_state == SUBMENU_GAMESELECT_LOADER && !gameselect_view_flow) {
         if (pad_status->analog_down & ANALOG_RIGHT) {
             if ((selected_slot % 8) == (8 - 1)) {
                 Jac_PlaySe(SOUND_CARD_ERROR);
