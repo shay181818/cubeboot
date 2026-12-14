@@ -548,7 +548,7 @@ __attribute_data__ f32 flow_scroll = 0.0f;       // animated position that follo
 #define CASE_POOL 9
 
 #define BODY_UNIT 34.0f    // screen units of the icon cube width per scale unit (measured)
-__attribute_data__ f32 face_unit = 24.0f; // screen units of the icon face width per unit scale (calibrating: Y cycles it)
+__attribute_data__ f32 face_unit = 24.0f; // screen units of the icon face width per unit scale
 #define CASE_SCREEN_W 1.0f // case width relative to the old cube width
 #define PERSP_SHRINK 0.30f // far edge height loss at full tilt
 #define TILT_SQUEEZE 0.62f // width loss at full tilt (steep, like the iPod)
@@ -816,6 +816,83 @@ static void draw_case(case_tex_t *ct, f32 cx, f32 cy, f32 z, f32 scale, f32 tilt
     }
 }
 
+// ---- debug: alternative ways to draw the centre case, cycled with Y ----
+// A: one quad RGB565 (opaque)   B: one quad RGB5A3   C: strips RGB565   D: normal (strips RGB5A3)
+__attribute_data__ int dbg_mode = 0;
+__attribute_aligned_data_lowmem__ static u16 dbg_full[CASE_W * CASE_H];
+__attribute_aligned_data_lowmem__ static u16 dbg_strips[CASE_STRIPS][STRIP_W * CASE_H];
+__attribute_data__ static int dbg_slot = -1;
+__attribute_data__ static int dbg_built_mode = -1;
+
+static inline u16 rgb565_from(rgba_t c) {
+    return (u16)(((c.r >> 3) << 11) | ((c.g >> 2) << 5) | (c.b >> 3));
+}
+
+static void dbg_build(int slot) {
+    gm_file_entry_t *entry = gm_get_game_entry(slot);
+    int kind = case_kind_for(entry);
+    case_pic_t pic = {0};
+    if (kind == 1) {
+        DCInvalidateRange(entry->asset.banner.buf->data, 96 * 32 * 2);
+        case_pic_setup(&pic, (const u16 *)entry->asset.banner.buf->data, 96, 32, 1);
+    } else if (kind == 2) {
+        const u16 *icon = (entry->asset.icon.state == GM_LOAD_STATE_LOADED) ? (const u16 *)entry->asset.icon.buf->data
+            : (const u16 *)(entry->type == GM_FILE_TYPE_DIRECTORY ? &dir_tex_bin[0] : &dol_tex_bin[0]);
+        if (entry->asset.icon.state == GM_LOAD_STATE_LOADED) DCInvalidateRange((void *)icon, 32 * 32 * 2);
+        case_pic_setup(&pic, icon, 32, 32, 2);
+    }
+    for (int y = 0; y < CASE_H; y++) {
+        for (int x = 0; x < CASE_W; x++) {
+            rgba_t c = case_texel(&pic, x, y);
+            if (dbg_mode == 1) dbg_full[tiled_index(x, y, CASE_W)] = rgb5a3_encode(c);
+            else if (dbg_mode == 0) dbg_full[tiled_index(x, y, CASE_W)] = rgb565_from(c);
+            else dbg_strips[x / STRIP_W][tiled_index(x % STRIP_W, y, STRIP_W)] = rgb565_from(c);
+        }
+    }
+    DCFlushRange(dbg_full, sizeof(dbg_full));
+    DCFlushRange(dbg_strips, sizeof(dbg_strips));
+    extern void gx_invalidate_tex_all();
+    gx_invalidate_tex_all();
+    dbg_slot = slot;
+    dbg_built_mode = dbg_mode;
+}
+
+static void draw_face_quad_fmt(u16 *tex, int tw, int th, u8 fmt, f32 cx, f32 cy, f32 z, f32 w, f32 h, u8 alpha) {
+    model *m = textured_icon;
+    set_textured_icon_selected();
+    Mtx mt;
+    C_MTXIdentity(mt);
+    mt[0][0] = w / face_unit;
+    mt[1][1] = h / face_unit;
+    mt[0][3] = cx; mt[1][3] = cy; mt[2][3] = z;
+    guVector one = {1.0f, 1.0f, 1.0f};
+    set_obj_pos(m, mt, one);
+    set_obj_cam(m, get_camera_mtx());
+    change_model(m);
+    m->alpha = alpha;
+    tex_data *face = &m->data->tex->dat[1];
+    tex_data saved = *face;
+    face->offset = (s32)((u32)tex - (u32)face);
+    face->format = fmt;
+    face->width = tw;
+    face->height = th;
+    draw_partial(m, &m->data->parts[6]);
+    *face = saved;
+}
+
+static void dbg_draw_center(int slot, f32 cx, f32 cy, f32 z, f32 scale, u8 alpha) {
+    if (dbg_slot != slot || dbg_built_mode != dbg_mode) dbg_build(slot);
+    f32 width = BODY_UNIT * CASE_SCREEN_W * scale;
+    f32 height = width * ((f32)CASE_H / (f32)CASE_W);
+    if (dbg_mode == 0) draw_face_quad_fmt(dbg_full, CASE_W, CASE_H, GX_TF_RGB565, cx, cy, z, width, height, alpha);
+    else if (dbg_mode == 1) draw_face_quad_fmt(dbg_full, CASE_W, CASE_H, GX_TF_RGB5A3, cx, cy, z, width, height, alpha);
+    else {
+        f32 sw = width / CASE_STRIPS, x0 = cx - width / 2.0f;
+        for (int i = 0; i < CASE_STRIPS; i++)
+            draw_face_quad_fmt(dbg_strips[i], STRIP_W, CASE_H, GX_TF_RGB565, x0 + sw * ((f32)i + 0.5f), cy, z, sw, height, alpha);
+    }
+}
+
 static void draw_flow_item(int slot, f32 d, u8 alpha) {
     f32 a = d < 0 ? -d : d;
     f32 side = d < 0 ? -1.0f : 1.0f;
@@ -831,6 +908,10 @@ static void draw_flow_item(int slot, f32 d, u8 alpha) {
     f32 cy = FLOW_CENTER_Y - (selected ? selected_icon_mod.move_diff_z * 0.5f : 0.0f);
     f32 z = selected ? 2.0f : 1.0f;
 
+    if (selected && dbg_mode != 3 && a < 0.01f) {
+        dbg_draw_center(slot, cx, cy, z, scale, (u8)((f32)alpha * opacity));
+        return;
+    }
     case_tex_t *ct = case_get(slot);
     draw_case(ct, cx, cy, z, scale, side * near, (u8)((f32)alpha * opacity), selected);
 }
@@ -880,7 +961,8 @@ __attribute_used__ void custom_gameselect_menu(u8 broken_alpha_0, u8 alpha_1, u8
     // text
     if (gameselect_view_flow) {
         char dbg[48];
-        sprintf(dbg, "cover flow  c%u  u%d", case_compose_count, (int)face_unit);
+        static const char *mode_names[4] = {"A", "B", "C", "D"};
+        sprintf(dbg, "cover flow  c%u  mode %s", case_compose_count, mode_names[dbg_mode]);
         draw_text(dbg, 20, 20, 4, &white);
     } else {
         draw_text("cubiboot loader", 20, 20, 4, &white);
@@ -1213,8 +1295,7 @@ __attribute_used__ s32 handle_gameselect_inputs() {
     }
 
     if (current_gameselect_state == SUBMENU_GAMESELECT_LOADER && gameselect_view_flow && (pad_status->buttons_down & PAD_BUTTON_Y)) {
-        face_unit += 2.0f;
-        if (face_unit > 40.0f) face_unit = 16.0f;
+        dbg_mode = (dbg_mode + 1) % 4;
         Jac_PlaySe(SOUND_CARD_MOVE);
     }
 
