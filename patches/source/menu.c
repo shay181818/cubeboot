@@ -693,6 +693,10 @@ static void case_compose(case_tex_t *ct, gm_file_entry_t *entry, int kind) {
 
     DCFlushRange(ct, sizeof(case_tex_t));
     ct->kind = kind;
+
+    // the GPU may still hold the old picture for this buffer in its texture cache
+    extern void gx_invalidate_tex_all();
+    gx_invalidate_tex_all();
 }
 
 static int case_kind_for(gm_file_entry_t *entry) {

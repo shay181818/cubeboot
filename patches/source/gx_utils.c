@@ -103,3 +103,10 @@ void GX_LoadNrmMtxImm(const Mtx mt,u32 pnidx)
 	GX_LOAD_XF_REGS((0x0400|(pnidx*3)),9);
 	WriteMtxPS3x3from4x3(mt,(void*)wgPipe);
 }
+
+// Invalidate the GPU texture cache (same as GX_InvalidateTexAll). Needed after the
+// CPU rewrites a texture at an address the GPU has already sampled from.
+void gx_invalidate_tex_all() {
+    GX_LOAD_BP_REG(0x66001000);
+    GX_LOAD_BP_REG(0x66001100);
+}
