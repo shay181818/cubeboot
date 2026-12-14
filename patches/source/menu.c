@@ -561,6 +561,8 @@ typedef struct {
     int kind;     // what was composed: 0 nothing yet, 1 banner, 2 icon, 3 empty case
     u32 last_used;
     u32 checksum; // of strip + refl, to detect if something else overwrites the picture
+    u32 composed_frame;
+    bool verified;
 } case_tex_t;
 
 // The case pictures live in the game list heap (memory the loader manages itself).
@@ -572,13 +574,17 @@ __attribute_data__ static case_tex_t *case_pool = NULL;
 __attribute_data__ static bool case_in_heap = false;
 __attribute_data__ static u32 case_corrupt_count = 0;
 
+static inline u32 texel_hash(u32 i, u16 v) { return ((u32)v + 1u) * (i * 2654435761u + 1u); }
+
+// hash of what is really in memory
 static u32 case_checksum(case_tex_t *ct) {
-    DCInvalidateRange(ct, sizeof(ct->strip) + sizeof(ct->refl)); // read what is really in memory
-    const u32 *w = (const u32 *)ct;
-    u32 n = (sizeof(ct->strip) + sizeof(ct->refl)) / 4, sum = 0;
-    for (u32 i = 0; i < n; i++) sum = (sum << 1 | sum >> 31) ^ w[i];
+    DCInvalidateRange(ct, sizeof(ct->strip) + sizeof(ct->refl));
+    const u16 *t = (const u16 *)ct;
+    u32 n = (sizeof(ct->strip) + sizeof(ct->refl)) / 2, sum = 0;
+    for (u32 i = 0; i < n; i++) sum += texel_hash(i, t[i]);
     return sum;
 }
+__attribute_data__ static u32 case_verified_count = 0;
 __attribute_data__ static bool case_pool_ready = false;
 __attribute_data__ static u32 case_frame = 0;
 
@@ -741,11 +747,51 @@ static void case_compose(case_tex_t *ct, gm_file_entry_t *entry, int kind) {
     DCFlushRange(ct, sizeof(case_tex_t));
     ct->kind = kind;
     ct->checksum = case_checksum(ct);
+    ct->composed_frame = case_frame;
+    ct->verified = false;
     case_compose_count++;
 
     // the GPU may still hold an old picture for this buffer in its texture cache
     extern void gx_invalidate_tex_all();
     gx_invalidate_tex_all();
+}
+
+// what the hash of a case should be, computed straight from the picture
+static u32 case_expected_checksum(gm_file_entry_t *entry, int kind) {
+    case_pic_t pic = {0};
+    if (kind == 1) {
+        DCInvalidateRange(entry->asset.banner.buf->data, 96 * 32 * 2);
+        case_pic_setup(&pic, (const u16 *)entry->asset.banner.buf->data, 96, 32, 1);
+    } else if (kind == 2) {
+        const u16 *icon;
+        if (entry->asset.icon.state == GM_LOAD_STATE_LOADED) {
+            DCInvalidateRange(entry->asset.icon.buf->data, 32 * 32 * 2);
+            icon = (const u16 *)entry->asset.icon.buf->data;
+        } else {
+            icon = (const u16 *)(entry->type == GM_FILE_TYPE_DIRECTORY ? &dir_tex_bin[0] : &dol_tex_bin[0]);
+        }
+        case_pic_setup(&pic, icon, 32, 32, 2);
+    }
+    const u32 strip_len = STRIP_W * CASE_H, refl_base = CASE_STRIPS * STRIP_W * CASE_H, refl_len = STRIP_W * REFL_H;
+    u32 sum = 0;
+    for (int y = 0; y < CASE_H; y++) {
+        for (int x = 0; x < CASE_W; x++) {
+            rgba_t c = case_texel(&pic, x, y);
+            if (c.a < 128) c = (rgba_t){10, 10, 24, 255};
+            u16 v = (u16)(((c.r >> 3) << 11) | ((c.g >> 2) << 5) | (c.b >> 3));
+            sum += texel_hash((x / STRIP_W) * strip_len + tiled_index(x % STRIP_W, y, STRIP_W), v);
+        }
+    }
+    for (int ry = 0; ry < REFL_H; ry++) {
+        int sy = CASE_H - 1 - ry;
+        int fade = 90 - (90 * ry) / REFL_H;
+        for (int x = 0; x < CASE_W; x++) {
+            rgba_t c = case_texel(&pic, x, sy);
+            c.a = (u8)((c.a * fade) / 255);
+            sum += texel_hash(refl_base + (x / STRIP_W) * refl_len + tiled_index(x % STRIP_W, ry, STRIP_W), rgb5a3_encode(c));
+        }
+    }
+    return sum;
 }
 
 static int case_kind_for(gm_file_entry_t *entry) {
@@ -881,8 +927,30 @@ static void draw_flow_item(int slot, f32 d, u8 alpha) {
     draw_case(ct, cx, cy, z, scale, side * near, (u8)((f32)alpha * opacity), selected);
 }
 
+// compares one case per frame with what it should be; rebuilds it if they differ
+static void case_verify_one() {
+    if (!case_pool_ready) return;
+    for (int i = 0; i < CASE_POOL; i++) {
+        case_tex_t *ct = &case_pool[i];
+        if (ct->slot < 0 || ct->verified || ct->kind == 0) continue;
+        if (case_frame - ct->composed_frame < 60) continue;
+        gm_file_entry_t *e = gm_get_game_entry(ct->slot);
+        if (case_kind_for(e) != ct->kind) { ct->verified = true; continue; }
+        u32 want = case_expected_checksum(e, ct->kind);
+        u32 have = case_checksum(ct);
+        ct->verified = true;
+        case_verified_count++;
+        if (want != have) {
+            case_corrupt_count++;
+            case_compose(ct, e, ct->kind);
+        }
+        return; // one per frame
+    }
+}
+
 static void draw_cover_flow(u8 alpha) {
     case_frame++;
+    case_verify_one();
     // ease the row toward the selection
     flow_scroll += ((f32)selected_slot - flow_scroll) * 0.25f;
     if ((flow_scroll - (f32)selected_slot) < 0.01f && ((f32)selected_slot - flow_scroll) < 0.01f) flow_scroll = (f32)selected_slot;
@@ -926,7 +994,7 @@ __attribute_used__ void custom_gameselect_menu(u8 broken_alpha_0, u8 alpha_1, u8
     // text
     if (gameselect_view_flow) {
         char dbg[48];
-        sprintf(dbg, "cubiboot  %s  c%u  x%u", case_in_heap ? "heap" : "static", case_compose_count, case_corrupt_count);
+        sprintf(dbg, "cubiboot  c%u  v%u  r%u", case_compose_count, case_verified_count, case_corrupt_count);
         draw_text(dbg, 20, 20, 4, &white);
     } else {
         draw_text("cubiboot loader", 20, 20, 4, &white);
