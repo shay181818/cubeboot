@@ -531,6 +531,7 @@ __attribute_data__ u32 current_gameselect_state = SUBMENU_GAMESELECT_LOADER;
 #define FLOW_TILT 0x2400           // side tilt (s16 angle units, 0x4000 = 90 deg)
 
 __attribute_data__ u32 gameselect_view_flow = 1; // 1 = cover flow, 0 = original grid
+__attribute_data__ f32 flow_scroll = 0.0f;       // animated position that follows selected_slot
 
 // --- game box (stage 2 test): a flat textured rectangle shaped like a GameCube case ---
 // ===============================================================================
