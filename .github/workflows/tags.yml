@@ -1,0 +1,10 @@
+name: tags
+on: push
+jobs:
+  tags:
+    runs-on: ubuntu-latest
+    steps:
+      - run: |
+          curl -s "https://hub.docker.com/v2/repositories/devkitpro/devkitppc/tags?page_size=100" | python3 -c "import sys,json;[print(t['name'],t['last_updated'][:10]) for t in json.load(sys.stdin)['results']]"
+          cd /tmp && git clone -q https://github.com/extremscorner/libogc2.git && cd libogc2 && git log --format="%h %ad %s" --date=short --before=2025-11-26 -3
+          cd /tmp && git clone -q https://github.com/extremscorner/libfat.git && cd libfat && git log --format="%h %ad %s" --date=short --before=2025-11-26 -2
