@@ -560,9 +560,25 @@ typedef struct {
     int slot;
     int kind;     // what was composed: 0 nothing yet, 1 banner, 2 icon, 3 empty case
     u32 last_used;
+    u32 checksum; // of strip + refl, to detect if something else overwrites the picture
 } case_tex_t;
 
-__attribute_aligned_data_lowmem__ static case_tex_t case_pool[CASE_POOL];
+// The case pictures live in the game list heap (memory the loader manages itself).
+// The static buffers are only a fallback if the heap is full.
+#include "pmalloc/pmalloc.h"
+extern pmalloc_t *pm;
+__attribute_aligned_data_lowmem__ static case_tex_t case_pool_static[CASE_POOL];
+__attribute_data__ static case_tex_t *case_pool = NULL;
+__attribute_data__ static bool case_in_heap = false;
+__attribute_data__ static u32 case_corrupt_count = 0;
+
+static u32 case_checksum(case_tex_t *ct) {
+    DCInvalidateRange(ct, sizeof(ct->strip) + sizeof(ct->refl)); // read what is really in memory
+    const u32 *w = (const u32 *)ct;
+    u32 n = (sizeof(ct->strip) + sizeof(ct->refl)) / 4, sum = 0;
+    for (u32 i = 0; i < n; i++) sum = (sum << 1 | sum >> 31) ^ w[i];
+    return sum;
+}
 __attribute_data__ static bool case_pool_ready = false;
 __attribute_data__ static u32 case_frame = 0;
 
@@ -664,7 +680,8 @@ static inline rgba_t case_texel(const case_pic_t *p, int x, int y) {
 }
 
 __attribute_data__ static u32 case_compose_count = 0;
-__attribute_aligned_data_lowmem__ static case_tex_t case_empty; // shared case shown while a picture loads
+__attribute_aligned_data_lowmem__ static case_tex_t case_empty_static;
+__attribute_data__ static case_tex_t *case_empty_p = NULL; // shared case shown while a picture loads
 __attribute_data__ static bool case_empty_ready = false;
 
 static void case_compose(case_tex_t *ct, gm_file_entry_t *entry, int kind) {
@@ -705,6 +722,7 @@ static void case_compose(case_tex_t *ct, gm_file_entry_t *entry, int kind) {
 
     DCFlushRange(ct, sizeof(case_tex_t));
     ct->kind = kind;
+    ct->checksum = case_checksum(ct);
     case_compose_count++;
 
     // the GPU may still hold an old picture for this buffer in its texture cache
@@ -727,16 +745,26 @@ static int case_kind_for(gm_file_entry_t *entry) {
 // when its final picture is ready; until then the shared empty case is used.
 static case_tex_t *case_get(int slot) {
     if (!case_pool_ready) {
+        case_pool = (case_tex_t *)pmalloc_memalign(pm, sizeof(case_tex_t) * CASE_POOL, 32);
+        case_empty_p = (case_tex_t *)pmalloc_memalign(pm, sizeof(case_tex_t), 32);
+        case_in_heap = (case_pool != NULL && case_empty_p != NULL);
+        if (!case_in_heap) { case_pool = case_pool_static; case_empty_p = &case_empty_static; }
         for (int i = 0; i < CASE_POOL; i++) { case_pool[i].slot = -1; case_pool[i].kind = 0; case_pool[i].last_used = 0; }
         case_pool_ready = true;
     }
     if (!case_empty_ready) {
-        case_compose(&case_empty, NULL, 3);
+        case_compose(case_empty_p, NULL, 3);
         case_empty_ready = true;
     }
 
     for (int i = 0; i < CASE_POOL; i++) {
         if (case_pool[i].slot == slot) {
+            // detect (and repair) a picture that something else wrote over
+            if (case_pool[i].checksum != case_checksum(&case_pool[i])) {
+                case_corrupt_count++;
+                gm_file_entry_t *e = gm_get_game_entry(slot);
+                case_compose(&case_pool[i], e, case_kind_for(e));
+            }
             case_pool[i].last_used = case_frame;
             return &case_pool[i];
         }
@@ -744,7 +772,7 @@ static case_tex_t *case_get(int slot) {
 
     gm_file_entry_t *entry = gm_get_game_entry(slot);
     int kind = case_kind_for(entry);
-    if (kind == 3) return &case_empty; // picture not loaded yet
+    if (kind == 3) return case_empty_p; // picture not loaded yet
 
     // reuse a buffer that was not drawn in this frame or the previous one,
     // so the GPU is never reading a buffer while it is rewritten
@@ -753,7 +781,7 @@ static case_tex_t *case_get(int slot) {
         if (case_pool[i].last_used + 1 >= case_frame && case_pool[i].slot != -1) continue;
         if (oldest == NULL || case_pool[i].last_used < oldest->last_used) oldest = &case_pool[i];
     }
-    if (oldest == NULL) return &case_empty; // all busy, try again next frame
+    if (oldest == NULL) return case_empty_p; // all busy, try again next frame
 
     oldest->slot = slot;
     case_compose(oldest, entry, kind);
@@ -878,7 +906,13 @@ __attribute_used__ void custom_gameselect_menu(u8 broken_alpha_0, u8 alpha_1, u8
     GXColor white = {0xFF, 0xFF, 0xFF, ui_alpha};
 
     // text
-    draw_text("cubiboot loader", 20, 20, 4, &white);
+    if (gameselect_view_flow) {
+        char dbg[48];
+        sprintf(dbg, "cubiboot  %s  c%u  x%u", case_in_heap ? "heap" : "static", case_compose_count, case_corrupt_count);
+        draw_text(dbg, 20, 20, 4, &white);
+    } else {
+        draw_text("cubiboot loader", 20, 20, 4, &white);
+    }
     draw_text("Load Disc (Z)", 20, 320, 4, &white);
 
     // icons
