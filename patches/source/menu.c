@@ -548,7 +548,7 @@ __attribute_data__ f32 flow_scroll = 0.0f;       // animated position that follo
 #define CASE_POOL 9
 
 #define BODY_UNIT 34.0f    // screen units of the icon cube width per scale unit (measured)
-#define FACE_UNIT 24.0f    // screen units of the icon face width per scale unit (measured)
+__attribute_data__ f32 face_unit = 24.0f; // screen units of the icon face width per unit scale (calibrating: Y cycles it)
 #define CASE_SCREEN_W 1.0f // case width relative to the old cube width
 #define PERSP_SHRINK 0.30f // far edge height loss at full tilt
 #define TILT_SQUEEZE 0.62f // width loss at full tilt (steep, like the iPod)
@@ -767,8 +767,8 @@ static void draw_face_quad(u16 *tex, int tw, int th, f32 cx, f32 cy, f32 z, f32 
 
     Mtx mt;
     C_MTXIdentity(mt);
-    mt[0][0] = w / FACE_UNIT;
-    mt[1][1] = h / FACE_UNIT;
+    mt[0][0] = w / face_unit;
+    mt[1][1] = h / face_unit;
     mt[0][3] = cx;
     mt[1][3] = cy;
     mt[2][3] = z;
@@ -880,7 +880,7 @@ __attribute_used__ void custom_gameselect_menu(u8 broken_alpha_0, u8 alpha_1, u8
     // text
     if (gameselect_view_flow) {
         char dbg[48];
-        sprintf(dbg, "cover flow  c%u", case_compose_count);
+        sprintf(dbg, "cover flow  c%u  u%d", case_compose_count, (int)face_unit);
         draw_text(dbg, 20, 20, 4, &white);
     } else {
         draw_text("cubiboot loader", 20, 20, 4, &white);
@@ -1210,6 +1210,12 @@ __attribute_used__ s32 handle_gameselect_inputs() {
         gameselect_view_flow = !gameselect_view_flow;
         flow_scroll = (f32)selected_slot;
         Jac_PlaySe(SOUND_SUBMENU_ENTER);
+    }
+
+    if (current_gameselect_state == SUBMENU_GAMESELECT_LOADER && gameselect_view_flow && (pad_status->buttons_down & PAD_BUTTON_Y)) {
+        face_unit += 2.0f;
+        if (face_unit > 40.0f) face_unit = 16.0f;
+        Jac_PlaySe(SOUND_CARD_MOVE);
     }
 
     if (current_gameselect_state == SUBMENU_GAMESELECT_LOADER && gameselect_view_flow) {
