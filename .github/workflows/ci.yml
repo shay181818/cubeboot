@@ -17,13 +17,11 @@ jobs:
         run: |
           git clone https://github.com/extremscorner/libogc2.git
           cd libogc2
-          git checkout $(git rev-list -1 --before=2025-06-05 HEAD)
           make install
       - name: Build libfat
         run: |
           git clone https://github.com/extremscorner/libfat.git
           cd libfat
-          git checkout $(git rev-list -1 --before=2025-06-05 HEAD)
           sed -i '/rice/d' Makefile
           make ogc-install
       - name: Build cubeboot
