@@ -365,7 +365,11 @@ __attribute_used__ void pre_menu_init(int unk) {
 
     // change default menu, unless the user wants to stay on the
     // original main menu like a stock console
-    if (!start_in_main_menu) {
+    OSReport("pre_menu_init: start_in_main_menu=%d cur=%d prev=%d\n", start_in_main_menu, *cur_menu_id, *prev_menu_id);
+    if (start_in_main_menu) {
+        *prev_menu_id = MENU_SELECTION_ID;
+        *cur_menu_id = MENU_SELECTION_ID;
+    } else {
         *prev_menu_id = MENU_GAMESELECT_TRANSITION_ID;
         *cur_menu_id = MENU_GAMESELECT_ID;
     }
