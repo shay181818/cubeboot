@@ -131,6 +131,16 @@ void load_settings() {
         settings.disable_mcp_select = disable_mcp_select;
     }
 
+    // start_in_main_menu: stay on the original main menu after boot
+    // instead of jumping straight into the game list (default on)
+    int start_in_main_menu = 1;
+    if (!ini_sget(conf, "cubeboot", "start_in_main_menu", "%d", &start_in_main_menu)) {
+        settings.start_in_main_menu = 1;
+    } else {
+        iprintf("Found start_in_main_menu = %d\n", start_in_main_menu);
+        settings.start_in_main_menu = start_in_main_menu;
+    }
+
     // button presses
     for (int i = 0; i < (sizeof(buttons_names) / sizeof(char *)); i++) {
         char *button_name = buttons_names[i];

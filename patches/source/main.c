@@ -358,12 +358,17 @@ __attribute_used__ void pre_thread_init() {
     }
 }
 
+__attribute_data__ u32 start_in_main_menu = 1;
+
 __attribute_used__ void pre_menu_init(int unk) {
     menu_init(unk);
 
-    // change default menu
-    *prev_menu_id = MENU_GAMESELECT_TRANSITION_ID;
-    *cur_menu_id = MENU_GAMESELECT_ID;
+    // change default menu, unless the user wants to stay on the
+    // original main menu like a stock console
+    if (!start_in_main_menu) {
+        *prev_menu_id = MENU_GAMESELECT_TRANSITION_ID;
+        *cur_menu_id = MENU_GAMESELECT_ID;
+    }
 
     custom_gameselect_init();
 
