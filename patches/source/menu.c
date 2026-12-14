@@ -545,7 +545,7 @@ __attribute_data__ f32 flow_scroll = 0.0f;       // animated position that follo
 #define CASE_STRIPS 8
 #define STRIP_W (CASE_W / CASE_STRIPS)  // 16, tile aligned
 #define REFL_H 48                       // reflection texture height (rows)
-#define CASE_POOL 12
+#define CASE_POOL 8
 
 #define BODY_UNIT 34.0f    // screen units of the icon cube width per scale unit (measured)
 #define FACE_UNIT 24.0f    // screen units of the icon face width per scale unit (measured)
