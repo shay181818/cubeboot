@@ -524,10 +524,10 @@ __attribute_data__ u32 current_gameselect_state = SUBMENU_GAMESELECT_LOADER;
 // ===============================================================================
 // Cover Flow view (stage 1: uses the existing icons/banners, no cover art yet)
 
-#define FLOW_SIDE_COUNT 1          // items drawn on each side of the selection (3 boxes total)
+#define FLOW_SIDE_COUNT 3          // items drawn on each side of the selection
 #define FLOW_CENTER_Y 70.0f        // vertical position of the row
-#define FLOW_GAP_FIRST 150.0f      // distance from center to the first side item
-#define FLOW_GAP_NEXT 60.0f        // distance between the following side items
+#define FLOW_GAP_FIRST 118.0f      // distance from center to the first side item
+#define FLOW_GAP_NEXT 34.0f        // distance between the following side items (stacked)
 #define FLOW_TILT 0x2400           // side tilt (s16 angle units, 0x4000 = 90 deg)
 
 __attribute_data__ u32 gameselect_view_flow = 1; // 1 = cover flow, 0 = original grid
@@ -550,8 +550,8 @@ __attribute_data__ f32 flow_scroll = 0.0f;       // animated position that follo
 #define BODY_UNIT 34.0f    // screen units of the icon cube width per scale unit (measured)
 #define FACE_UNIT 24.0f    // screen units of the icon face width per scale unit (measured)
 #define CASE_SCREEN_W 1.0f // case width relative to the old cube width
-#define PERSP_SHRINK 0.28f // far edge height loss at full tilt
-#define TILT_SQUEEZE 0.48f // width loss at full tilt
+#define PERSP_SHRINK 0.30f // far edge height loss at full tilt
+#define TILT_SQUEEZE 0.62f // width loss at full tilt (steep, like the iPod)
 #define REFL_GAP 3.0f
 
 typedef struct {
@@ -628,9 +628,12 @@ static rgba_t case_template(int x, int y) {
         c = (rgba_t){30, 28, 44, 255};                             // dark plastic frame
     }
 
-    // diagonal gloss over the upper-left part
-    if (x * CASE_H + y * CASE_W * 2 < CASE_W * CASE_H) {
-        c = blend(c, (rgba_t){255, 255, 255, 30});
+    // soft diagonal gloss over the upper-left part
+    int g = CASE_W * CASE_H - (x * CASE_H + y * CASE_W * 2); // > 0 inside the gloss
+    if (g > 0) {
+        int a = g / 60; // fades in over a few pixels
+        if (a > 26) a = 26;
+        c = blend(c, (rgba_t){255, 255, 255, (u8)a});
     }
     return c;
 }
@@ -658,10 +661,14 @@ static void case_compose(case_tex_t *ct, gm_file_entry_t *entry, int kind) {
             pix[y * CASE_W + x] = case_template(x, y);
 
     if (kind == 1) {
+        DCInvalidateRange(entry->asset.banner.buf->data, 96 * 32 * 2);
         case_put_picture(pix, (const u16 *)entry->asset.banner.buf->data, 96, 32, 1);
     } else if (kind == 2) {
         const u16 *icon;
-        if (entry->asset.icon.state == GM_LOAD_STATE_LOADED) icon = (const u16 *)entry->asset.icon.buf->data;
+        if (entry->asset.icon.state == GM_LOAD_STATE_LOADED) {
+            DCInvalidateRange(entry->asset.icon.buf->data, 32 * 32 * 2);
+            icon = (const u16 *)entry->asset.icon.buf->data;
+        }
         else icon = (const u16 *)(entry->type == GM_FILE_TYPE_DIRECTORY ? &dir_tex_bin[0] : &dol_tex_bin[0]);
         case_put_picture(pix, icon, 32, 32, 2);
     }
@@ -744,11 +751,17 @@ static void draw_face_quad(u16 *tex, int tw, int th, f32 cx, f32 cy, f32 z, f32 
     m->alpha = alpha;
 
     tex_data *face = &m->data->tex->dat[1];
+    tex_data saved = *face;
     face->offset = (s32)((u32)tex - (u32)face);
     face->format = GX_TF_RGB5A3;
     face->width = tw;
     face->height = th;
+    face->unk1 = 0;  // wrap S: clamp (no seams between strips)
+    face->unk2 = 0;  // wrap T: clamp
+    face->unk7 = 1;  // min filter: linear
+    face->unk8 = 1;  // mag filter: linear
     draw_partial(m, &m->data->parts[6]);
+    *face = saved;
 }
 
 // draw a case centred at (cx, cy); tilt -1..1 turns it away (negative = left side)
@@ -781,8 +794,8 @@ static void draw_flow_item(int slot, f32 d, u8 alpha) {
     f32 far = a > 1.0f ? a - 1.0f : 0.0f;  // how far beyond the first side item
 
     bool selected = (slot == selected_slot) && a < 0.5f;
-    f32 scale = 3.6f - near * 0.9f - far * 0.1f;
-    f32 opacity = 1.0f - far * 0.18f;
+    f32 scale = 3.5f - near * 0.45f;
+    f32 opacity = 1.0f - far * 0.12f;
     if (opacity < 0.0f) opacity = 0.0f;
 
     f32 cx = side * (near * FLOW_GAP_FIRST + far * FLOW_GAP_NEXT);
