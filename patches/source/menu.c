@@ -686,7 +686,9 @@ static void case_compose(case_tex_t *ct, gm_file_entry_t *entry, int kind) {
     // case, split into strips
     for (int y = 0; y < CASE_H; y++) {
         for (int x = 0; x < CASE_W; x++) {
-            ct->strip[x / STRIP_W][tiled_index(x % STRIP_W, y, STRIP_W)] = rgb5a3_encode(case_texel(&pic, x, y));
+            rgba_t c = case_texel(&pic, x, y);
+            if (c.a < 128) c = (rgba_t){10, 10, 24, 255}; // corners: background tone
+            ct->strip[x / STRIP_W][tiled_index(x % STRIP_W, y, STRIP_W)] = (u16)(((c.r >> 3) << 11) | ((c.g >> 2) << 5) | (c.b >> 3));
         }
     }
 
@@ -760,7 +762,7 @@ static case_tex_t *case_get(int slot) {
 }
 
 // one textured rectangle using the save-icon face, positioned in screen units
-static void draw_face_quad(u16 *tex, int tw, int th, f32 cx, f32 cy, f32 z, f32 w, f32 h, u8 alpha, bool selected) {
+static void draw_face_quad(u16 *tex, int tw, int th, u8 fmt, f32 cx, f32 cy, f32 z, f32 w, f32 h, u8 alpha, bool selected) {
     model *m = textured_icon;
     if (selected) set_textured_icon_selected();
     else set_textured_icon_unselected();
@@ -782,7 +784,7 @@ static void draw_face_quad(u16 *tex, int tw, int th, f32 cx, f32 cy, f32 z, f32 
     tex_data *face = &m->data->tex->dat[1];
     tex_data saved = *face;
     face->offset = (s32)((u32)tex - (u32)face);
-    face->format = GX_TF_RGB5A3;
+    face->format = fmt;
     face->width = tw;
     face->height = th;
     draw_partial(m, &m->data->parts[6]);
@@ -797,18 +799,20 @@ static void draw_case(case_tex_t *ct, f32 cx, f32 cy, f32 z, f32 scale, f32 tilt
     f32 sw = width / CASE_STRIPS;
     f32 x0 = cx - width / 2.0f;
 
+    f32 sxs[CASE_STRIPS], hs[CASE_STRIPS];
     for (int i = 0; i < CASE_STRIPS; i++) {
         f32 u = ((f32)i + 0.5f) / CASE_STRIPS;
         // the edge nearer the centre of the screen stays tall, the far edge shrinks
         f32 farness = tilt > 0 ? u : (tilt < 0 ? 1.0f - u : 0.0f);
-        f32 f = 1.0f - PERSP_SHRINK * at * farness;
-        f32 sx = x0 + sw * ((f32)i + 0.5f);
-        f32 h = height * f;
-
-        draw_face_quad(ct->strip[i], STRIP_W, CASE_H, sx, cy, z, sw * 1.03f, h, alpha, selected);
-
-        f32 rh = h * ((f32)REFL_H / (f32)CASE_H);
-        draw_face_quad(ct->refl[i], STRIP_W, REFL_H, sx, cy - h / 2.0f - REFL_GAP - rh / 2.0f, z, sw * 1.03f, rh, alpha, false);
+        sxs[i] = x0 + sw * ((f32)i + 0.5f);
+        hs[i] = height * (1.0f - PERSP_SHRINK * at * farness);
+    }
+    for (int i = 0; i < CASE_STRIPS; i++) {
+        draw_face_quad(ct->strip[i], STRIP_W, CASE_H, GX_TF_RGB565, sxs[i], cy, z, sw, hs[i], alpha, selected);
+    }
+    for (int i = 0; i < CASE_STRIPS; i++) {
+        f32 rh = hs[i] * ((f32)REFL_H / (f32)CASE_H);
+        draw_face_quad(ct->refl[i], STRIP_W, REFL_H, GX_TF_RGB5A3, sxs[i], cy - hs[i] / 2.0f - REFL_GAP - rh / 2.0f, z, sw, rh, alpha, false);
     }
 }
 
