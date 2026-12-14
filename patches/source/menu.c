@@ -884,6 +884,8 @@ static void draw_face_quad(u16 *tex, int tw, int th, u8 fmt, f32 cx, f32 cy, f32
 }
 
 // draw a case centred at (cx, cy); tilt -1..1 turns it away (negative = left side)
+__attribute_data__ static bool show_reflections = false;
+
 static void draw_case(case_tex_t *ct, f32 cx, f32 cy, f32 z, f32 scale, f32 tilt, u8 alpha, bool selected) {
     f32 at = tilt < 0 ? -tilt : tilt;
     f32 width = BODY_UNIT * CASE_SCREEN_W * scale * (1.0f - TILT_SQUEEZE * at);
@@ -902,7 +904,9 @@ static void draw_case(case_tex_t *ct, f32 cx, f32 cy, f32 z, f32 scale, f32 tilt
     for (int i = 0; i < CASE_STRIPS; i++) {
         draw_face_quad(ct->strip[i], STRIP_W, CASE_H, GX_TF_RGB565, sxs[i], cy, z, sw, hs[i], alpha, selected);
     }
-    for (int i = 0; i < CASE_STRIPS; i++) {
+    // reflections switched off: every clean result so far had no reflection quads
+    // drawn after the case (they change the texture size/format mid-draw)
+    for (int i = 0; i < CASE_STRIPS && show_reflections; i++) {
         f32 rh = hs[i] * ((f32)REFL_H / (f32)CASE_H);
         draw_face_quad(ct->refl[i], STRIP_W, REFL_H, GX_TF_RGB5A3, sxs[i], cy - hs[i] / 2.0f - REFL_GAP - rh / 2.0f, z, sw, rh, alpha, false);
     }
