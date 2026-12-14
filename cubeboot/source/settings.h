@@ -8,6 +8,7 @@ typedef struct settings {
     u32 force_swiss_default;
     u32 show_watermark;
     u32 disable_mcp_select;
+    u32 start_in_main_menu;
     u32 progressive_enabled;
     u32 preboot_delay_ms;
     u32 postboot_delay_ms;
