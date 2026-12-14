@@ -30,6 +30,7 @@ char *buttons_names[] = {
 
 void load_settings() {
     memset(&settings, 0, sizeof(settings));
+    settings.start_in_main_menu = 1; // default on, even without a config file
     int config_size = get_file_size("/config.ini");
     if (config_size == SD_FAIL) return;
 
