@@ -524,13 +524,78 @@ __attribute_data__ u32 current_gameselect_state = SUBMENU_GAMESELECT_LOADER;
 // ===============================================================================
 // Cover Flow view (stage 1: uses the existing icons/banners, no cover art yet)
 
-#define FLOW_SIDE_COUNT 4          // items drawn on each side of the selection
+#define FLOW_SIDE_COUNT 1          // items drawn on each side of the selection (3 boxes total)
 #define FLOW_CENTER_Y 56.0f        // vertical position of the row
 #define FLOW_GAP_FIRST 92.0f       // distance from center to the first side item
 #define FLOW_GAP_NEXT 44.0f        // distance between the following side items
 #define FLOW_TILT 0x2400           // side tilt (s16 angle units, 0x4000 = 90 deg)
 
 __attribute_data__ u32 gameselect_view_flow = 1; // 1 = cover flow, 0 = original grid
+
+// --- game box (stage 2 test): a flat textured rectangle shaped like a GameCube case ---
+#define BOX_TEX_W 64
+#define BOX_TEX_H 88
+#define BOX_ASPECT 1.40f           // case height / width
+#define BOX_TEST_COUNT 3
+__attribute_aligned_data_lowmem__ static u16 box_test_tex[BOX_TEST_COUNT][BOX_TEX_W * BOX_TEX_H];
+__attribute_data__ static bool box_test_ready = false;
+
+static inline u16 rgb565(u32 r, u32 g, u32 b) {
+    return (u16)(((r >> 3) << 11) | ((g >> 2) << 5) | (b >> 3));
+}
+
+// write one texel into a GX 4x4-tiled 16-bit texture
+static inline void tex_put(u16 *tex, int x, int y, u16 c) {
+    int tile = (y >> 2) * (BOX_TEX_W >> 2) + (x >> 2);
+    tex[tile * 16 + (y & 3) * 4 + (x & 3)] = c;
+}
+
+// simple placeholder case art: black top band, coloured body with a light circle
+static void box_test_generate() {
+    static const u8 body[BOX_TEST_COUNT][3] = {{0x2a, 0x6c, 0xd8}, {0xd8, 0x3a, 0x3a}, {0x2e, 0xa8, 0x4e}};
+    for (int t = 0; t < BOX_TEST_COUNT; t++) {
+        for (int y = 0; y < BOX_TEX_H; y++) {
+            for (int x = 0; x < BOX_TEX_W; x++) {
+                u32 r, g, b;
+                if (y < 9) {                       // top band like the GameCube case logo strip
+                    r = g = b = (x > 6 && x < 30 && y > 3 && y < 6) ? 0xe0 : 0x14;
+                } else {
+                    f32 shade = 1.0f - (f32)(y - 9) / (f32)(BOX_TEX_H * 2);
+                    r = (u32)(body[t][0] * shade); g = (u32)(body[t][1] * shade); b = (u32)(body[t][2] * shade);
+                    int dx = x - 32, dy = y - 44;
+                    if (dx * dx + dy * dy < 17 * 17) { r = (r + 0xff) / 2; g = (g + 0xff) / 2; b = (b + 0xff) / 2; }
+                    if (y > 74 && y < 80 && x > 10 && x < 54) { r = g = b = 0xf0; } // title bar
+                }
+                if (x == 0 || x == BOX_TEX_W - 1 || y == BOX_TEX_H - 1) { r = g = b = 0x08; } // edge
+                tex_put(box_test_tex[t], x, y, rgb565(r, g, b));
+            }
+        }
+        DCFlushRange(box_test_tex[t], sizeof(box_test_tex[t]));
+    }
+    box_test_ready = true;
+}
+
+// draws a flat case using the face of the save-icon model with our own texture
+static void draw_game_box(position_t *pos, u16 *tex, u8 alpha, bool selected, bool reflection) {
+    model *m = textured_icon;
+    if (selected) set_textured_icon_selected();
+    else set_textured_icon_unselected();
+
+    f32 sc = pos->scale;
+    guVector scale = {sc, sc * BOX_ASPECT * (reflection ? -1.0f : 1.0f), sc};
+    set_obj_pos(m, pos->m, scale);
+    set_obj_cam(m, get_camera_mtx());
+    change_model(m);
+    m->alpha = (u8)((f32)alpha * pos->opacity * (reflection ? 0.30f : 1.0f));
+
+    tex_data *face = &m->data->tex->dat[1];
+    face->offset = (s32)((u32)tex - (u32)face);
+    face->format = GX_TF_RGB565;
+    face->width = BOX_TEX_W;
+    face->height = BOX_TEX_H;
+
+    draw_partial(m, &m->data->parts[6]); // face only, no cube around it
+}
 __attribute_data__ f32 flow_scroll = 0.0f;       // animated position that follows selected_slot
 
 static void draw_flow_item(int slot, f32 d, u8 alpha) {
@@ -557,7 +622,15 @@ static void draw_flow_item(int slot, f32 d, u8 alpha) {
     pos.m[1][3] = FLOW_CENTER_Y - (selected ? selected_icon_mod.move_diff_z : 0.0f);
     pos.m[2][3] = selected ? 2.0f : 1.0f;
 
-    draw_save_icon(&pos, slot, alpha, selected);
+    if (!box_test_ready) box_test_generate();
+    u16 *tex = box_test_tex[slot % BOX_TEST_COUNT];
+
+    // reflection: same box mirrored below, faded
+    position_t refl = pos;
+    refl.m[1][3] = pos.m[1][3] - pos.scale * BOX_ASPECT * 34.0f;
+    draw_game_box(&refl, tex, alpha, false, true);
+
+    draw_game_box(&pos, tex, alpha, selected, false);
 }
 
 static void draw_cover_flow(u8 alpha) {
