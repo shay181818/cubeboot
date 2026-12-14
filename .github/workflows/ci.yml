@@ -28,6 +28,10 @@ jobs:
           make ogc-install
       - name: Build cubeboot
         run: cd entry && make clean && make
+      - name: Memory map
+        run: powerpc-eabi-nm -n patches/patches.elf | grep -iE "case_pool|case_empty|gm_heap_buffer|gm_icon_pool|gm_banner_pool|_lowmem_end|browser_lines" || true
+        env:
+          PATH: /opt/devkitpro/devkitPPC/bin:/usr/bin:/bin
       - name: Collect files
         run: |
           mkdir -p dist/next

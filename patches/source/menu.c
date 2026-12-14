@@ -545,7 +545,7 @@ __attribute_data__ f32 flow_scroll = 0.0f;       // animated position that follo
 #define CASE_STRIPS 8
 #define STRIP_W (CASE_W / CASE_STRIPS)  // 16, tile aligned
 #define REFL_H 48                       // reflection texture height (rows)
-#define CASE_POOL 8
+#define CASE_POOL 9
 
 #define BODY_UNIT 34.0f    // screen units of the icon cube width per scale unit (measured)
 #define FACE_UNIT 24.0f    // screen units of the icon face width per scale unit (measured)
@@ -638,45 +638,55 @@ static rgba_t case_template(int x, int y) {
     return c;
 }
 
-// copy a tiled RGB5A3 picture into the case, centred in the window, at an integer scale
-static void case_put_picture(rgba_t *pix, const u16 *src, int sw, int sh, int scale) {
-    int dw = sw * scale, dh = sh * scale;
-    int x0 = (CASE_W - dw) / 2;
-    int y0 = WIN_Y0 + ((WIN_Y1 - WIN_Y0 + 1) - dh) / 2;
-    for (int y = 0; y < dh; y++) {
-        for (int x = 0; x < dw; x++) {
-            rgba_t t = rgb5a3_decode(src[tiled_index(x / scale, y / scale, sw)]);
-            int i = (y0 + y) * CASE_W + (x0 + x);
-            pix[i] = blend(pix[i], t);
-        }
-    }
+// the picture shown in a case window (banner or icon), as a tiled RGB5A3 texture
+typedef struct {
+    const u16 *src;
+    int sw, sh, scale;
+    int x0, y0, dw, dh;
+} case_pic_t;
+
+static void case_pic_setup(case_pic_t *p, const u16 *src, int sw, int sh, int scale) {
+    p->src = src; p->sw = sw; p->sh = sh; p->scale = scale;
+    p->dw = sw * scale; p->dh = sh * scale;
+    p->x0 = (CASE_W - p->dw) / 2;
+    p->y0 = WIN_Y0 + ((WIN_Y1 - WIN_Y0 + 1) - p->dh) / 2;
 }
 
-__attribute_aligned_data_lowmem__ static rgba_t case_scratch[CASE_W * CASE_H];
+static inline rgba_t case_texel(const case_pic_t *p, int x, int y) {
+    rgba_t c = case_template(x, y);
+    if (p->src != NULL) {
+        int px = x - p->x0, py = y - p->y0;
+        if (px >= 0 && py >= 0 && px < p->dw && py < p->dh) {
+            c = blend(c, rgb5a3_decode(p->src[tiled_index(px / p->scale, py / p->scale, p->sw)]));
+        }
+    }
+    return c;
+}
+
+__attribute_data__ static u32 case_compose_count = 0;
+__attribute_aligned_data_lowmem__ static case_tex_t case_empty; // shared case shown while a picture loads
+__attribute_data__ static bool case_empty_ready = false;
 
 static void case_compose(case_tex_t *ct, gm_file_entry_t *entry, int kind) {
-    rgba_t *pix = case_scratch;
-    for (int y = 0; y < CASE_H; y++)
-        for (int x = 0; x < CASE_W; x++)
-            pix[y * CASE_W + x] = case_template(x, y);
-
+    case_pic_t pic = {0};
     if (kind == 1) {
         DCInvalidateRange(entry->asset.banner.buf->data, 96 * 32 * 2);
-        case_put_picture(pix, (const u16 *)entry->asset.banner.buf->data, 96, 32, 1);
+        case_pic_setup(&pic, (const u16 *)entry->asset.banner.buf->data, 96, 32, 1);
     } else if (kind == 2) {
         const u16 *icon;
         if (entry->asset.icon.state == GM_LOAD_STATE_LOADED) {
             DCInvalidateRange(entry->asset.icon.buf->data, 32 * 32 * 2);
             icon = (const u16 *)entry->asset.icon.buf->data;
+        } else {
+            icon = (const u16 *)(entry->type == GM_FILE_TYPE_DIRECTORY ? &dir_tex_bin[0] : &dol_tex_bin[0]);
         }
-        else icon = (const u16 *)(entry->type == GM_FILE_TYPE_DIRECTORY ? &dir_tex_bin[0] : &dol_tex_bin[0]);
-        case_put_picture(pix, icon, 32, 32, 2);
+        case_pic_setup(&pic, icon, 32, 32, 2);
     }
 
-    // split into strips
+    // case, split into strips
     for (int y = 0; y < CASE_H; y++) {
         for (int x = 0; x < CASE_W; x++) {
-            ct->strip[x / STRIP_W][tiled_index(x % STRIP_W, y, STRIP_W)] = rgb5a3_encode(pix[y * CASE_W + x]);
+            ct->strip[x / STRIP_W][tiled_index(x % STRIP_W, y, STRIP_W)] = rgb5a3_encode(case_texel(&pic, x, y));
         }
     }
 
@@ -685,7 +695,7 @@ static void case_compose(case_tex_t *ct, gm_file_entry_t *entry, int kind) {
         int sy = CASE_H - 1 - ry;
         int fade = 90 - (90 * ry) / REFL_H; // alpha 90 -> 0
         for (int x = 0; x < CASE_W; x++) {
-            rgba_t c = pix[sy * CASE_W + x];
+            rgba_t c = case_texel(&pic, x, sy);
             c.a = (u8)((c.a * fade) / 255);
             ct->refl[x / STRIP_W][tiled_index(x % STRIP_W, ry, STRIP_W)] = rgb5a3_encode(c);
         }
@@ -693,8 +703,9 @@ static void case_compose(case_tex_t *ct, gm_file_entry_t *entry, int kind) {
 
     DCFlushRange(ct, sizeof(case_tex_t));
     ct->kind = kind;
+    case_compose_count++;
 
-    // the GPU may still hold the old picture for this buffer in its texture cache
+    // the GPU may still hold an old picture for this buffer in its texture cache
     extern void gx_invalidate_tex_all();
     gx_invalidate_tex_all();
 }
@@ -710,28 +721,42 @@ static int case_kind_for(gm_file_entry_t *entry) {
     return 3;
 }
 
+// returns the composed case for a slot. Each buffer is written only once per slot,
+// when its final picture is ready; until then the shared empty case is used.
 static case_tex_t *case_get(int slot) {
     if (!case_pool_ready) {
         for (int i = 0; i < CASE_POOL; i++) { case_pool[i].slot = -1; case_pool[i].kind = 0; case_pool[i].last_used = 0; }
         case_pool_ready = true;
     }
+    if (!case_empty_ready) {
+        case_compose(&case_empty, NULL, 3);
+        case_empty_ready = true;
+    }
+
+    for (int i = 0; i < CASE_POOL; i++) {
+        if (case_pool[i].slot == slot) {
+            case_pool[i].last_used = case_frame;
+            return &case_pool[i];
+        }
+    }
+
     gm_file_entry_t *entry = gm_get_game_entry(slot);
     int kind = case_kind_for(entry);
+    if (kind == 3) return &case_empty; // picture not loaded yet
 
-    case_tex_t *found = NULL, *oldest = &case_pool[0];
+    // reuse a buffer that was not drawn in this frame or the previous one,
+    // so the GPU is never reading a buffer while it is rewritten
+    case_tex_t *oldest = NULL;
     for (int i = 0; i < CASE_POOL; i++) {
-        if (case_pool[i].slot == slot) { found = &case_pool[i]; break; }
-        if (case_pool[i].last_used < oldest->last_used) oldest = &case_pool[i];
+        if (case_pool[i].last_used + 1 >= case_frame && case_pool[i].slot != -1) continue;
+        if (oldest == NULL || case_pool[i].last_used < oldest->last_used) oldest = &case_pool[i];
     }
-    if (found == NULL) {
-        found = oldest;
-        found->slot = slot;
-        found->kind = 0;
-    }
-    // compose when new, or when the picture finished loading (a better kind arrived)
-    if (found->kind == 0 || (found->kind == 3 && kind != 3)) case_compose(found, entry, kind);
-    found->last_used = case_frame;
-    return found;
+    if (oldest == NULL) return &case_empty; // all busy, try again next frame
+
+    oldest->slot = slot;
+    case_compose(oldest, entry, kind);
+    oldest->last_used = case_frame;
+    return oldest;
 }
 
 // one textured rectangle using the save-icon face, positioned in screen units
@@ -853,7 +878,13 @@ __attribute_used__ void custom_gameselect_menu(u8 broken_alpha_0, u8 alpha_1, u8
     GXColor white = {0xFF, 0xFF, 0xFF, ui_alpha};
 
     // text
-    draw_text("cubiboot loader", 20, 20, 4, &white);
+    if (gameselect_view_flow) {
+        char dbg[48];
+        sprintf(dbg, "cover flow  c%u", case_compose_count);
+        draw_text(dbg, 20, 20, 4, &white);
+    } else {
+        draw_text("cubiboot loader", 20, 20, 4, &white);
+    }
     draw_text("Load Disc (Z)", 20, 320, 4, &white);
 
     // icons
