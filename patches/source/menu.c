@@ -116,6 +116,8 @@ void setup_icon_positions();
 
 __attribute__((aligned(4))) static tex_data icon_texture;
 __attribute__((aligned(4))) static tex_data banner_texture;
+__attribute_data__ static bool fix_sampling = true;
+__attribute_data__ static tex_data face_orig;
 
 void draw_text(char *s, s16 size, u16 x, u16 y, GXColor *color) {
     static struct {
@@ -259,6 +261,7 @@ __attribute_used__ void custom_gameselect_init() {
     textured_icon_tex->format = GX_TF_RGB5A3;
     textured_icon_tex->width = 64;
     textured_icon_tex->height = 64;
+    face_orig = *textured_icon_tex; // sampling fields as the IPL ships them (for the header)
 
     // icon texture
     icon_texture.format = GX_TF_RGB5A3;
@@ -854,6 +857,10 @@ static case_tex_t *case_get(int slot) {
 }
 
 // one textured rectangle using the save-icon face, positioned in screen units
+// texture sampling for case pictures: the face texture of the save-icon model
+// comes with the IPL's own sampling setup (possibly mipmaps / repeat), which
+// does not fit a 16x176 picture. fix_sampling sets it like cubiboot's banners.
+
 static void draw_face_quad(u16 *tex, int tw, int th, u8 fmt, f32 cx, f32 cy, f32 z, f32 w, f32 h, u8 alpha, bool selected) {
     model *m = textured_icon;
     if (selected) set_textured_icon_selected();
@@ -879,6 +886,20 @@ static void draw_face_quad(u16 *tex, int tw, int th, u8 fmt, f32 cx, f32 cy, f32
     face->format = fmt;
     face->width = tw;
     face->height = th;
+    if (fix_sampling) {
+        face->unk1 = 0;   // wrap S: clamp
+        face->unk2 = 0;   // wrap T: clamp
+        face->unk3 = 0;   // no mipmaps
+        face->unk4 = 0;   // no edge LOD
+        face->unk5 = 0;   // no bias clamp
+        face->unk6 = 0;   // no anisotropy
+        face->unk7 = 1;   // min filter: linear, single level
+        face->unk8 = 1;   // mag filter: linear
+        face->unk9 = 0;   // min LOD 0
+        face->unk10 = 0;  // max LOD 0: never read past the picture
+        face->unk11 = 1;  // one image level
+        face->lodbias = 0;
+    }
     draw_partial(m, &m->data->parts[6]);
     *face = saved;
 }
@@ -997,8 +1018,10 @@ __attribute_used__ void custom_gameselect_menu(u8 broken_alpha_0, u8 alpha_1, u8
 
     // text
     if (gameselect_view_flow) {
-        char dbg[48];
-        sprintf(dbg, "cubiboot  c%u  v%u  r%u", case_compose_count, case_verified_count, case_corrupt_count);
+        char dbg[64];
+        sprintf(dbg, "%s  w%u%u m%u f%u/%u lod%d-%d n%u", fix_sampling ? "FIX" : "OLD",
+            face_orig.unk1, face_orig.unk2, face_orig.unk3, face_orig.unk7, face_orig.unk8,
+            face_orig.unk9, face_orig.unk10, face_orig.unk11);
         draw_text(dbg, 20, 20, 4, &white);
     } else {
         draw_text("cubiboot loader", 20, 20, 4, &white);
@@ -1253,6 +1276,10 @@ __attribute_used__ s32 handle_gameselect_inputs() {
             static void (*reload)(void) = (void(*)(void))0x80001800;
             run(reload);
         }*/
+    }
+
+    if (current_gameselect_state == SUBMENU_GAMESELECT_LOADER && (pad_status->buttons_down & PAD_BUTTON_Y)) {
+        fix_sampling = !fix_sampling; // test only: compare old and new sampling
     }
 
     if (pad_status->buttons_down & PAD_BUTTON_B) {
